@@ -51,11 +51,27 @@ public sealed class RacksController(IDbConnection db) : ControllerBase
 public sealed record RackAllocationRequest(Guid DeviceId,short StartUnit,short UnitSpan,string Face="Front");
 
 [ApiController, Route("api/dynamic-lists"), Authorize]
-public sealed class DynamicListsController(IDynamicListRepository repository) : ControllerBase
+public sealed class DynamicListsController(IDynamicListRepository repository, IDbConnection db) : ControllerBase
 {
     [HttpGet] public Task<IReadOnlyList<DynamicList>> Get(CancellationToken ct) => repository.GetLists(ct);
     [HttpGet("{id:guid}/rows")] public Task<IReadOnlyList<DynamicListRow>> Rows(Guid id,CancellationToken ct) => repository.GetRows(id,ct);
+    [HttpPost, Authorize(Policy="Admin")]
+    public async Task<IActionResult> Create(ListWriteRequest request,CancellationToken ct) { if(!ValidColumns(request.ColumnsDefinitionJson)) return BadRequest(new {message="Columns must be a JSON array with unique keys and localized headers."}); if(string.IsNullOrWhiteSpace(request.Title)||request.Title.Length>200)return BadRequest(new {message="Title is required and must be at most 200 characters."}); var id=Guid.NewGuid(); await db.ExecuteAsync(new CommandDefinition("INSERT dbo.DynamicCustomLists(Id,Title,Description,ColumnsDefinitionJson) VALUES(@Id,@Title,@Description,@ColumnsDefinitionJson)",new {Id=id,request.Title,request.Description,request.ColumnsDefinitionJson},cancellationToken:ct)); return Created($"/api/dynamic-lists/{id}",new {id}); }
+    [HttpPut("{id:guid}"), Authorize(Policy="Admin")]
+    public async Task<IActionResult> Update(Guid id,ListWriteRequest request,CancellationToken ct) { if(!ValidColumns(request.ColumnsDefinitionJson))return BadRequest(new {message="Columns must be a JSON array with unique keys and localized headers."}); if(string.IsNullOrWhiteSpace(request.Title)||request.Title.Length>200)return BadRequest(new {message="Title is required and must be at most 200 characters."}); return await db.ExecuteAsync(new CommandDefinition("UPDATE dbo.DynamicCustomLists SET Title=@Title,Description=@Description,ColumnsDefinitionJson=@ColumnsDefinitionJson WHERE Id=@Id",new {Id=id,request.Title,request.Description,request.ColumnsDefinitionJson},cancellationToken:ct))>0?NoContent():NotFound(); }
+    [HttpDelete("{id:guid}"), Authorize(Policy="Admin")]
+    public async Task<IActionResult> Delete(Guid id,CancellationToken ct) => await db.ExecuteAsync(new CommandDefinition("DELETE dbo.DynamicCustomLists WHERE Id=@id",new {id},cancellationToken:ct))>0?NoContent():NotFound();
+    [HttpPost("{id:guid}/rows"), Authorize(Policy="Admin")]
+    public async Task<IActionResult> CreateRow(Guid id,ListRowWriteRequest request,CancellationToken ct) { if(!ValidJsonObject(request.RowDataJson))return BadRequest(new {message="RowDataJson must be a valid JSON object."}); if(await db.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM dbo.DynamicCustomLists WHERE Id=@id",new {id},cancellationToken:ct))==0)return NotFound(); var rowId=Guid.NewGuid(); await db.ExecuteAsync(new CommandDefinition("INSERT dbo.DynamicListRows(Id,ListId,ParentNodeId,RowDataJson,SortOrder) VALUES(@Id,@id,@ParentNodeId,@RowDataJson,@SortOrder)",new {Id=rowId,id,request.ParentNodeId,request.RowDataJson,request.SortOrder},cancellationToken:ct)); return Created($"/api/dynamic-lists/{id}/rows/{rowId}",new {id=rowId}); }
+    [HttpPut("{id:guid}/rows/{rowId:guid}"), Authorize(Policy="Admin")]
+    public async Task<IActionResult> UpdateRow(Guid id,Guid rowId,ListRowWriteRequest request,CancellationToken ct) { if(!ValidJsonObject(request.RowDataJson))return BadRequest(new {message="RowDataJson must be a valid JSON object."}); return await db.ExecuteAsync(new CommandDefinition("UPDATE dbo.DynamicListRows SET ParentNodeId=@ParentNodeId,RowDataJson=@RowDataJson,SortOrder=@SortOrder,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@rowId AND ListId=@id",new {id,rowId,request.ParentNodeId,request.RowDataJson,request.SortOrder},cancellationToken:ct))>0?NoContent():NotFound(); }
+    [HttpDelete("{id:guid}/rows/{rowId:guid}"), Authorize(Policy="Admin")]
+    public async Task<IActionResult> DeleteRow(Guid id,Guid rowId,CancellationToken ct) => await db.ExecuteAsync(new CommandDefinition("DELETE dbo.DynamicListRows WHERE Id=@rowId AND ListId=@id",new {id,rowId},cancellationToken:ct))>0?NoContent():NotFound();
+    private static bool ValidJsonObject(string json) { try { using var doc=System.Text.Json.JsonDocument.Parse(json); return doc.RootElement.ValueKind==System.Text.Json.JsonValueKind.Object; } catch(System.Text.Json.JsonException) { return false; } }
+    private static bool ValidColumns(string json) { try { using var doc=System.Text.Json.JsonDocument.Parse(json); if(doc.RootElement.ValueKind!=System.Text.Json.JsonValueKind.Array||doc.RootElement.GetArrayLength()==0)return false; var keys=new HashSet<string>(StringComparer.OrdinalIgnoreCase); foreach(var c in doc.RootElement.EnumerateArray()) if(!c.TryGetProperty("key",out var k)||string.IsNullOrWhiteSpace(k.GetString())||!keys.Add(k.GetString()!)||!c.TryGetProperty("headerNameEn",out var en)||string.IsNullOrWhiteSpace(en.GetString())||!c.TryGetProperty("headerNameFa",out var fa)||string.IsNullOrWhiteSpace(fa.GetString()))return false; return true; } catch(System.Text.Json.JsonException) { return false; } }
 }
+public sealed record ListWriteRequest(string Title,string? Description,string ColumnsDefinitionJson);
+public sealed record ListRowWriteRequest(Guid? ParentNodeId,string RowDataJson,int SortOrder=0);
 
 [ApiController, Route("api/export"), Authorize]
 public sealed class ExportController(IInfrastructureRepository nodes, IDynamicListRepository lists, IExcelExportService excel) : ControllerBase

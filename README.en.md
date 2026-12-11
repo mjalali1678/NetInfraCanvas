@@ -6,18 +6,18 @@ An open-source workspace for IT infrastructure inventory and network topology, d
 
 - SQL Server schema for organizations, branches, infrastructure nodes, dynamic lists, racks, port connections, and virtual machines.
 - Non-sensitive starter data for a sample organization, branch, room, rack, core switch, and camera list.
-- ASP.NET Core API using Dapper and parameterized SQL for reading and creating infrastructure nodes, reading dynamic lists and rack allocations.
+- ASP.NET Core API using Dapper and parameterized SQL for managing infrastructure nodes, dynamic lists and rows, and rack allocations.
 - One-time first-administrator setup protected by a configured setup key, followed by username/password login and short-lived JWT access tokens.
 - JWT bearer validation and Admin/Viewer authorization policies.
 - AES-256-GCM encryption service for application secrets and ClosedXML-based Excel export service.
-- API endpoints for node create/update/delete, persisted node positions, cable create/read/delete, rack allocation create/read/delete, dynamic-list reads, and Excel exports.
-- React + TypeScript client connected to the API for asset CRUD, draggable topology, persistent cable connections, rack allocation, dynamic-list viewing, and Excel exports.
+- API endpoints for node create/update/delete, persisted node positions, cable create/read/delete, rack allocation create/read/delete, dynamic-list and row CRUD, and Excel exports.
+- React + TypeScript client connected to the API for asset CRUD, draggable topology, persistent cable connections, rack allocation, dynamic-list and row management, and Excel exports.
 - Persistent English/Persian language and light/dark appearance controls.
 - Windows PowerShell setup and start scripts that keep local connection strings and cryptographic keys in .NET User Secrets outside the repository.
 
 ## Project status
 
-This is an actively developed local MVP, not a complete implementation of every feature in the original specification. Refresh-token lifecycle, password disclosure, dynamic-list editing, switch-port/VLAN management, live device polling, and audit workflows are not implemented. The browser stores the short-lived access token in local storage. Complete these workflows, review security and operational controls, and run a deployment-specific review before production use.
+This is an actively developed local MVP, not a complete implementation of every feature in the original specification. Refresh-token lifecycle, password disclosure, switch-port/VLAN management, live device polling, branch/map administration, and audit workflows are not implemented. The browser stores the short-lived access token in local storage. Complete these workflows, review security and operational controls, and run a deployment-specific review before production use.
 
 The API requires deployment-provided JWT and encryption secrets. No default administrator credentials or credential samples are seeded. The first administrator is created through a one-time bootstrap endpoint protected by `Bootstrap__SetupKey`.
 

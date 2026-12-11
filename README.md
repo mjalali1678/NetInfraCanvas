@@ -11,13 +11,13 @@
 
 ## Project status / وضعیت پروژه
 
-This repository currently provides a usable local MVP: SQL schema, admin sign-in, Dapper API, editable assets, draggable topology with persistent cables, rack allocations, dynamic-list reads, Excel exports, and bilingual light/dark React UI.
+This repository currently provides a usable local MVP: SQL schema, admin sign-in, Dapper API, editable assets, draggable topology with persistent cables, rack allocations, editable dynamic lists and rows, Excel exports, and bilingual light/dark React UI.
 
-این مخزن یک MVP محلی قابل استفاده فراهم می‌کند: ساختار SQL، ورود مدیر، API مبتنی بر Dapper، مدیریت دارایی، توپولوژی قابل جابه‌جایی با کابل‌های ذخیره‌شونده، تخصیص رک، خواندن فهرست پویا، خروجی اکسل و رابط فارسی/انگلیسی با تم روشن/تیره.
+این مخزن یک MVP محلی قابل استفاده فراهم می‌کند: ساختار SQL، ورود مدیر، API مبتنی بر Dapper، مدیریت دارایی، توپولوژی قابل جابه‌جایی با کابل‌های ذخیره‌شونده، تخصیص رک، ساخت و ویرایش فهرست‌های پویا و ردیف‌های آن‌ها، خروجی اکسل و رابط فارسی/انگلیسی با تم روشن/تیره.
 
-**It does not yet implement every feature in the original specification and is not production-ready.** Refresh-token lifecycle, password disclosure, dynamic-list editing, switch-port/VLAN management, live device polling, and audit workflows are outstanding. The client stores its short-lived access token in browser local storage. Do not expose it as a production service until these areas and deployment security have been completed and reviewed.
+**It does not yet implement every feature in the original specification and is not production-ready.** Refresh-token lifecycle, password disclosure, switch-port/VLAN management, live device polling, branch/map administration, and audit workflows are outstanding. The client stores its short-lived access token in browser local storage. Do not expose it as a production service until these areas and deployment security have been completed and reviewed.
 
-**این پروژه هنوز همهٔ قابلیت‌های مشخصات اولیه را ندارد و آمادهٔ بهره‌برداری عملیاتی نیست.** تمدید توکن، نمایش امن رمزها، ویرایش فهرست پویا، مدیریت پورت/VLAN، پایش زندهٔ دستگاه‌ها و گزارش رویدادها باقی مانده‌اند. رابط فعلی توکن کوتاه‌عمر را در localStorage مرورگر نگه می‌دارد. تا تکمیل و بازبینی این بخش‌ها و امنیت استقرار، سرویس را در دسترس محیط عملیاتی قرار ندهید.
+**این پروژه هنوز همهٔ قابلیت‌های مشخصات اولیه را ندارد و آمادهٔ بهره‌برداری عملیاتی نیست.** تمدید توکن، نمایش امن رمزها، مدیریت پورت/VLAN، پایش زندهٔ دستگاه‌ها، مدیریت شعبه و نقشه و گزارش رویدادها باقی مانده‌اند. رابط فعلی توکن کوتاه‌عمر را در localStorage مرورگر نگه می‌دارد. تا تکمیل و بازبینی این بخش‌ها و امنیت استقرار، سرویس را در دسترس محیط عملیاتی قرار ندهید.
 
 ## Quick links / پیوندهای سریع
 
