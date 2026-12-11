@@ -7,7 +7,7 @@ import { ColumnDef, flexRender, getCoreRowModel, useReactTable } from '@tanstack
 import './i18n';
 
 const branchId = '22222222-2222-4222-8222-222222222222';
-const apiBase = import.meta.env.VITE_API_URL ?? 'http://localhost:5000';
+const apiBase = import.meta.env.VITE_API_URL || `${window.location.protocol}//${window.location.hostname}:5000`;
 type Asset = { id:string; parentId?:string|null; branchId:string; nodeType:string; nameFa:string; nameEn?:string|null; model?:string|null; manufacturer?:string|null; ipAddress?:string|null; posX:number; posY:number; width:number; height:number; layerTag?:string|null; customPropertiesJson:string };
 type List = {id:string;title:string;description?:string|null;columnsDefinitionJson:string};
 type ListRow = {id:string;rowDataJson:string;sortOrder:number};
