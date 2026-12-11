@@ -1,0 +1,65 @@
+using System.Security.Claims;
+using System.Data;
+using Dapper;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using NetInfraCanvas.Api.Repositories;
+using NetInfraCanvas.Api.Services;
+
+namespace NetInfraCanvas.Api.Controllers;
+
+[ApiController, Route("api/nodes"), Authorize]
+public sealed class NodesController(IInfrastructureRepository repository) : ControllerBase
+{
+    [HttpGet] public Task<IReadOnlyList<InfrastructureNode>> ByBranch([FromQuery] Guid branchId, CancellationToken ct) => repository.GetByBranch(branchId,ct);
+    [HttpGet("{id:guid}")] public async Task<ActionResult<InfrastructureNode>> Get(Guid id,CancellationToken ct) => await repository.Get(id,ct) is { } node ? Ok(node) : NotFound();
+    [HttpPost, Authorize(Policy="Admin")] public async Task<ActionResult<Guid>> Create(InfrastructureNode node,CancellationToken ct) { try { using var json=System.Text.Json.JsonDocument.Parse(node.CustomPropertiesJson); } catch(System.Text.Json.JsonException) { return BadRequest("CustomPropertiesJson must be valid JSON."); } var id=await repository.Create(node,ct); return CreatedAtAction(nameof(Get),new {id},new {id}); }
+    [HttpPut("{id:guid}"), Authorize(Policy="Admin")] public async Task<IActionResult> Update(Guid id,InfrastructureNode node,CancellationToken ct) { if(id!=node.Id)return BadRequest(new {message="Route and payload IDs must match."});try{using var json=System.Text.Json.JsonDocument.Parse(node.CustomPropertiesJson);}catch(System.Text.Json.JsonException){return BadRequest(new {message="CustomPropertiesJson must be valid JSON."});}return await repository.Update(node,ct)?NoContent():NotFound(); }
+    [HttpDelete("{id:guid}"), Authorize(Policy="Admin")] public async Task<IActionResult> Delete(Guid id,CancellationToken ct) { try{return await repository.Delete(id,ct)?NoContent():NotFound();}catch(InvalidOperationException ex){return Conflict(new {message=ex.Message});} }
+    [HttpPut("{id:guid}/position"), Authorize(Policy="Admin")] public async Task<IActionResult> UpdatePosition(Guid id,PositionRequest request,CancellationToken ct) => await repository.UpdatePosition(id,request.X,request.Y,ct)?NoContent():NotFound();
+}
+public sealed record PositionRequest(decimal X,decimal Y);
+
+[ApiController, Route("api/racks"), Authorize]
+public sealed class RacksController(IDbConnection db) : ControllerBase
+{
+    [HttpGet] public async Task<IActionResult> List(CancellationToken ct) { const string sql="SELECT r.RackId AS Id,n.NameFa,n.NameEn,r.TotalUnits,r.RackType FROM dbo.Racks r JOIN dbo.InfrastructureNodes n ON n.Id=r.RackId ORDER BY n.NameEn,n.NameFa"; return Ok((await db.QueryAsync(new CommandDefinition(sql,cancellationToken:ct))).AsList()); }
+    [HttpGet("{rackId:guid}")] public async Task<IActionResult> Get(Guid rackId,CancellationToken ct) { var rack=await db.QuerySingleOrDefaultAsync("SELECT r.RackId AS Id,n.NameFa,n.NameEn,r.TotalUnits,r.RackType FROM dbo.Racks r JOIN dbo.InfrastructureNodes n ON n.Id=r.RackId WHERE r.RackId=@rackId",new {rackId}); if(rack is null) return NotFound(); const string sql="SELECT a.DeviceId AS Id,a.StartUnit,a.UnitSpan,a.Face,n.NodeType,n.NameFa,n.NameEn,n.IpAddress FROM dbo.RackAllocations a JOIN dbo.InfrastructureNodes n ON n.Id=a.DeviceId WHERE a.RackId=@rackId ORDER BY a.Face,a.StartUnit"; var allocations=await db.QueryAsync(new CommandDefinition(sql,new {rackId},cancellationToken:ct)); return Ok(new {Rack=rack,Allocations=allocations}); }
+    [HttpPost("{rackId:guid}/allocations"), Authorize(Policy="Admin")]
+    public async Task<IActionResult> Allocate(Guid rackId,RackAllocationRequest request,CancellationToken ct)
+    {
+        if(request.StartUnit<1||request.UnitSpan<1||request.Face is not ("Front" or "Rear")) return BadRequest(new {message="Unit, span, or rack face is invalid."});
+        if(db.State!=ConnectionState.Open) await ((System.Data.Common.DbConnection)db).OpenAsync(ct);
+        using var tx=db.BeginTransaction(IsolationLevel.Serializable);
+        try
+        {
+            var total=await db.QuerySingleOrDefaultAsync<short?>(new CommandDefinition("SELECT TotalUnits FROM dbo.Racks WITH (UPDLOCK,HOLDLOCK) WHERE RackId=@rackId",new {rackId},tx,cancellationToken:ct));
+            if(!total.HasValue){tx.Rollback();return NotFound(new {message="Rack was not found."});}
+            if(request.StartUnit+request.UnitSpan-1>total.Value){tx.Rollback();return BadRequest(new {message="The allocation exceeds the rack height."});}
+            var deviceExists=await db.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM dbo.InfrastructureNodes WHERE Id=@DeviceId AND NodeType<>'Rack'",new {request.DeviceId},tx,cancellationToken:ct));
+            if(deviceExists==0){tx.Rollback();return NotFound(new {message="Device was not found."});}
+            var overlap=await db.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM dbo.RackAllocations WITH (UPDLOCK,HOLDLOCK) WHERE RackId=@rackId AND Face=@Face AND DeviceId<>@DeviceId AND StartUnit<@EndUnit AND @StartUnit<StartUnit+UnitSpan",new {rackId,request.Face,request.DeviceId,request.StartUnit,EndUnit=request.StartUnit+request.UnitSpan},tx,cancellationToken:ct));
+            if(overlap>0){tx.Rollback();return Conflict(new {message="Those rack units are already occupied on this face."});}
+            await db.ExecuteAsync(new CommandDefinition("IF EXISTS(SELECT 1 FROM dbo.RackAllocations WHERE DeviceId=@DeviceId) UPDATE dbo.RackAllocations SET RackId=@rackId,StartUnit=@StartUnit,UnitSpan=@UnitSpan,Face=@Face WHERE DeviceId=@DeviceId ELSE INSERT dbo.RackAllocations(DeviceId,RackId,StartUnit,UnitSpan,Face) VALUES(@DeviceId,@rackId,@StartUnit,@UnitSpan,@Face)",new {rackId,request.DeviceId,request.StartUnit,request.UnitSpan,request.Face},tx,cancellationToken:ct));
+            tx.Commit();return Ok(new {message="Rack allocation saved."});
+        }
+        catch{tx.Rollback();throw;}
+    }
+    [HttpDelete("{rackId:guid}/allocations/{deviceId:guid}"), Authorize(Policy="Admin")]
+    public async Task<IActionResult> Unallocate(Guid rackId,Guid deviceId,CancellationToken ct){var count=await db.ExecuteAsync(new CommandDefinition("DELETE dbo.RackAllocations WHERE RackId=@rackId AND DeviceId=@deviceId",new {rackId,deviceId},cancellationToken:ct));return count==0?NotFound():NoContent();}
+}
+public sealed record RackAllocationRequest(Guid DeviceId,short StartUnit,short UnitSpan,string Face="Front");
+
+[ApiController, Route("api/dynamic-lists"), Authorize]
+public sealed class DynamicListsController(IDynamicListRepository repository) : ControllerBase
+{
+    [HttpGet] public Task<IReadOnlyList<DynamicList>> Get(CancellationToken ct) => repository.GetLists(ct);
+    [HttpGet("{id:guid}/rows")] public Task<IReadOnlyList<DynamicListRow>> Rows(Guid id,CancellationToken ct) => repository.GetRows(id,ct);
+}
+
+[ApiController, Route("api/export"), Authorize]
+public sealed class ExportController(IInfrastructureRepository nodes, IDynamicListRepository lists, IExcelExportService excel) : ControllerBase
+{
+    [HttpGet("inventory")] public async Task<IActionResult> Inventory(Guid branchId,CancellationToken ct) => File(excel.Create(await nodes.GetByBranch(branchId,ct),"Infrastructure"),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","infrastructure.xlsx");
+    [HttpGet("lists/{id:guid}")] public async Task<IActionResult> List(Guid id,CancellationToken ct) { var list=(await lists.GetLists(ct)).FirstOrDefault(x=>x.Id==id); if(list is null) return NotFound(); return File(excel.Create(await lists.GetRows(id,ct),"List"),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",$"list-{id:N}.xlsx"); }
+}

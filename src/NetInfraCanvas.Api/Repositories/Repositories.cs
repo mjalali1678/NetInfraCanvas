@@ -1,0 +1,25 @@
+using System.Data;
+using Dapper;
+
+namespace NetInfraCanvas.Api.Repositories;
+
+public sealed record InfrastructureNode(Guid Id, Guid? ParentId, Guid BranchId, string NodeType, string NameFa, string? NameEn, string? Model, string? Manufacturer, string? IpAddress, decimal PosX, decimal PosY, decimal Width, decimal Height, string? LayerTag, string CustomPropertiesJson);
+public sealed record DynamicList(Guid Id, string Title, string? Description, string ColumnsDefinitionJson);
+public sealed record DynamicListRow(Guid Id, Guid ListId, Guid? ParentNodeId, string RowDataJson, int SortOrder);
+public interface IInfrastructureRepository { Task<IReadOnlyList<InfrastructureNode>> GetByBranch(Guid branchId, CancellationToken ct); Task<InfrastructureNode?> Get(Guid id, CancellationToken ct); Task<Guid> Create(InfrastructureNode node, CancellationToken ct); Task<bool> Update(InfrastructureNode node, CancellationToken ct); Task<bool> Delete(Guid id, CancellationToken ct); Task<bool> UpdatePosition(Guid id, decimal x, decimal y, CancellationToken ct); }
+public interface IDynamicListRepository { Task<IReadOnlyList<DynamicList>> GetLists(CancellationToken ct); Task<IReadOnlyList<DynamicListRow>> GetRows(Guid listId, CancellationToken ct); }
+public sealed class InfrastructureRepository(IDbConnection db) : IInfrastructureRepository
+{
+    private const string Columns = "Id,ParentId,BranchId,NodeType,NameFa,NameEn,Model,Manufacturer,IpAddress,PosX,PosY,Width,Height,LayerTag,CustomPropertiesJson";
+    public async Task<IReadOnlyList<InfrastructureNode>> GetByBranch(Guid branchId, CancellationToken ct) { var rows=await db.QueryAsync<InfrastructureNode>(new CommandDefinition($"SELECT {Columns} FROM dbo.InfrastructureNodes WHERE BranchId=@branchId ORDER BY NameEn,NameFa",new {branchId},cancellationToken:ct)); return rows.AsList(); }
+    public Task<InfrastructureNode?> Get(Guid id, CancellationToken ct) => db.QuerySingleOrDefaultAsync<InfrastructureNode>(new CommandDefinition($"SELECT {Columns} FROM dbo.InfrastructureNodes WHERE Id=@id",new {id},cancellationToken:ct));
+    public async Task<Guid> Create(InfrastructureNode n, CancellationToken ct) { const string sql="INSERT dbo.InfrastructureNodes(ParentId,BranchId,NodeType,NameFa,NameEn,Model,Manufacturer,IpAddress,PosX,PosY,Width,Height,LayerTag,CustomPropertiesJson) OUTPUT inserted.Id VALUES(@ParentId,@BranchId,@NodeType,@NameFa,@NameEn,@Model,@Manufacturer,@IpAddress,@PosX,@PosY,@Width,@Height,@LayerTag,@CustomPropertiesJson)"; return await db.ExecuteScalarAsync<Guid>(new CommandDefinition(sql,n,cancellationToken:ct)); }
+    public async Task<bool> Update(InfrastructureNode n, CancellationToken ct) { const string sql="UPDATE dbo.InfrastructureNodes SET ParentId=@ParentId,NodeType=@NodeType,NameFa=@NameFa,NameEn=@NameEn,Model=@Model,Manufacturer=@Manufacturer,IpAddress=@IpAddress,PosX=@PosX,PosY=@PosY,Width=@Width,Height=@Height,LayerTag=@LayerTag,CustomPropertiesJson=@CustomPropertiesJson,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@Id AND BranchId=@BranchId"; return await db.ExecuteAsync(new CommandDefinition(sql,n,cancellationToken:ct))>0; }
+    public async Task<bool> Delete(Guid id, CancellationToken ct) { if(db.State!=ConnectionState.Open) await ((System.Data.Common.DbConnection)db).OpenAsync(ct); using var tx=db.BeginTransaction(); try { var children=await db.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM dbo.InfrastructureNodes WHERE ParentId=@id",new {id},tx,cancellationToken:ct)); if(children>0){tx.Rollback();throw new InvalidOperationException("Move or delete child assets before deleting this node.");} await db.ExecuteAsync(new CommandDefinition("DELETE dbo.CableConnections WHERE SourcePortId IN(SELECT Id FROM dbo.DevicePorts WHERE DeviceId=@id) OR TargetPortId IN(SELECT Id FROM dbo.DevicePorts WHERE DeviceId=@id)",new {id},tx,cancellationToken:ct)); var count=await db.ExecuteAsync(new CommandDefinition("DELETE dbo.InfrastructureNodes WHERE Id=@id",new {id},tx,cancellationToken:ct)); tx.Commit();return count>0;}catch{try{tx.Rollback();}catch(InvalidOperationException){}throw;} }
+    public async Task<bool> UpdatePosition(Guid id, decimal x, decimal y, CancellationToken ct) => await db.ExecuteAsync(new CommandDefinition("UPDATE dbo.InfrastructureNodes SET PosX=@x,PosY=@y,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id",new {id,x,y},cancellationToken:ct))>0;
+}
+public sealed class DynamicListRepository(IDbConnection db) : IDynamicListRepository
+{
+    public async Task<IReadOnlyList<DynamicList>> GetLists(CancellationToken ct) => (await db.QueryAsync<DynamicList>(new CommandDefinition("SELECT Id,Title,Description,ColumnsDefinitionJson FROM dbo.DynamicCustomLists ORDER BY Title",cancellationToken:ct))).AsList();
+    public async Task<IReadOnlyList<DynamicListRow>> GetRows(Guid listId, CancellationToken ct) => (await db.QueryAsync<DynamicListRow>(new CommandDefinition("SELECT Id,ListId,ParentNodeId,RowDataJson,SortOrder FROM dbo.DynamicListRows WHERE ListId=@listId ORDER BY SortOrder,Id",new {listId},cancellationToken:ct))).AsList();
+}

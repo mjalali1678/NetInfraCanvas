@@ -1,0 +1,26 @@
+# .NET
+**/bin/
+**/obj/
+*.user
+*.suo
+
+# Node / Vite
+**/node_modules/
+**/dist/
+**/.vite/
+artifacts/
+
+# Local secrets and environment
+**/appsettings.*.json
+!**/appsettings.example.json
+**/secrets.json
+**/secret*.json
+**/local.settings.json
+**/.env
+**/.env.*
+!.env.example
+
+# IDE
+.vs/
+.idea/
+**/*.tsbuildinfo

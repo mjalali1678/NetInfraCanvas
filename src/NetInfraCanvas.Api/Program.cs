@@ -1,0 +1,23 @@
+using System.Data;
+using System.Text;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Data.SqlClient;
+using Microsoft.IdentityModel.Tokens;
+using NetInfraCanvas.Api.Services;
+using NetInfraCanvas.Api.Repositories;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddControllers();
+builder.Services.AddProblemDetails();
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? ["http://localhost:5173"]).AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
+builder.Services.AddScoped<IDbConnection>(_ => new SqlConnection(builder.Configuration.GetConnectionString("DefaultConnection") ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is required.")));
+var signingKey = builder.Configuration["Jwt:SigningKey"] ?? throw new InvalidOperationException("Jwt:SigningKey is required.");
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o => { o.TokenValidationParameters = new TokenValidationParameters { ValidateIssuer = true, ValidIssuer = builder.Configuration["Jwt:Issuer"], ValidateAudience = true, ValidAudience = builder.Configuration["Jwt:Audience"], ValidateIssuerSigningKey = true, IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)), ValidateLifetime = true, ClockSkew = TimeSpan.FromSeconds(30) }; });
+builder.Services.AddAuthorization(o => { o.AddPolicy("Admin", p => p.RequireRole("Admin")); o.AddPolicy("PasswordView", p => p.RequireClaim("can_view_passwords", "true")); });
+builder.Services.AddSingleton<IAesEncryptionService>(_ => new AesEncryptionService(builder.Configuration["Encryption:Key"] ?? throw new InvalidOperationException("Encryption:Key (base64 32-byte key) is required.")));
+builder.Services.AddSingleton<IExcelExportService, ExcelExportService>();
+builder.Services.AddScoped<IInfrastructureRepository, InfrastructureRepository>();
+builder.Services.AddScoped<IDynamicListRepository, DynamicListRepository>();
+var app = builder.Build();
+app.UseExceptionHandler(); app.UseHttpsRedirection(); app.UseCors(); app.UseAuthentication(); app.UseAuthorization(); app.MapControllers();
+app.Run();
