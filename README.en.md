@@ -30,7 +30,7 @@ The API requires deployment-provided JWT and encryption secrets. No default admi
 
 ## Local setup (Windows PowerShell)
 
-1. Create an empty database and run [`database/001-initial.sql`](database/001-initial.sql), [`database/002-register-existing-racks.sql`](database/002-register-existing-racks.sql), then [`database/003-dynamic-asset-types-and-properties.sql`](database/003-dynamic-asset-types-and-properties.sql). If your current database already has migrations 001 and 002, run only migration 003 once.
+1. For a fresh install, create an empty database and run [`database/001-initial.sql`](database/001-initial.sql) and [`database/002-register-existing-racks.sql`](database/002-register-existing-racks.sql). Skip this step if your database already exists.
 2. From the repository root, run the one-time local setup script:
 
    ```powershell
@@ -39,13 +39,21 @@ The API requires deployment-provided JWT and encryption secrets. No default admi
 
    Enter the SQL host, database and login when prompted. The SQL password prompt is hidden. The script generates JWT and AES keys, stores settings in the current Windows user's .NET User Secrets directory, and prints the one-time administrator setup key. User Secrets are local development settings, not encrypted and not suitable as a production secret store. Do not share the setup key.
 
-3. Open a PowerShell window at the repository root and start the API:
+3. After saving local settings, run this command from the repository root to apply the required migrations, including the tables and starter properties. It uses the saved connection and does not print the password:
+
+   ```powershell
+   .\scripts\Update-Database.ps1
+   ```
+
+   If the asset type and property tables already exist, the script makes no changes. For an existing database with migrations 001 and 002, this is the only migration needed.
+
+4. Open a PowerShell window at the repository root and start the API:
 
    ```powershell
    .\scripts\Start-Local.ps1
    ```
 
-4. Open another PowerShell window at the repository root, install web dependencies once, then start the client:
+5. Open another PowerShell window at the repository root, install web dependencies once, then start the client:
 
    ```powershell
    cd web
@@ -54,7 +62,7 @@ The API requires deployment-provided JWT and encryption secrets. No default admi
    .\scripts\Start-Web.ps1
    ```
 
-5. If the database has no users yet, in the web sign-in screen choose **First time here? Set up the first administrator**. Enter the one-time setup key printed by the setup script, choose an administrator username, and set a password of at least 12 characters. If an administrator already exists, skip bootstrap and sign in with that account. The bootstrap endpoint rejects setup after the first user exists.
+6. If the database has no users yet, in the web sign-in screen choose **First time here? Set up the first administrator**. Enter the one-time setup key printed by the setup script, choose an administrator username, and set a password of at least 12 characters. If an administrator already exists, skip bootstrap and sign in with that account. The bootstrap endpoint rejects setup after the first user exists.
 
 For subsequent use, run only `Start-Local.ps1` and `Start-Web.ps1`; no SQL password or generated keys are prompted again. The example CORS policy allows the Vite development origin. Configure `Cors__Origins` and replace local User Secrets with a managed secret store before deployment. `Setup-Local.ps1` should only be used to configure or reconfigure this developer machine; it rotates the one-time setup key.
 

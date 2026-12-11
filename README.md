@@ -25,9 +25,11 @@ This repository currently provides a usable local MVP: SQL schema, admin sign-in
 - Web client: [`web`](web)
 - SQL initialization: [`database/001-initial.sql`](database/001-initial.sql)
 - Database-managed asset types and properties: [`database/003-dynamic-asset-types-and-properties.sql`](database/003-dynamic-asset-types-and-properties.sql)
+- Starter property definitions and type assignments: [`database/004-seed-asset-properties.sql`](database/004-seed-asset-properties.sql)
 - Example configuration: [`appsettings.example.json`](src/NetInfraCanvas.Api/appsettings.example.json)
 - License: [`LICENSE`](LICENSE)
 - Local Windows setup scripts: [`scripts`](scripts)
+- Apply the database-driven asset type migration: [`scripts/Update-Database.ps1`](scripts/Update-Database.ps1)
 - Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - Security policy: [`SECURITY.md`](SECURITY.md)
 
