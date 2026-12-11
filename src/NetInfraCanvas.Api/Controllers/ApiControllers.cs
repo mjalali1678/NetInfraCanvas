@@ -9,14 +9,31 @@ using NetInfraCanvas.Api.Services;
 namespace NetInfraCanvas.Api.Controllers;
 
 [ApiController, Route("api/nodes"), Authorize]
-public sealed class NodesController(IInfrastructureRepository repository) : ControllerBase
+public sealed class NodesController(IInfrastructureRepository repository,IDbConnection db) : ControllerBase
 {
     [HttpGet] public Task<IReadOnlyList<InfrastructureNode>> ByBranch([FromQuery] Guid branchId, CancellationToken ct) => repository.GetByBranch(branchId,ct);
     [HttpGet("{id:guid}")] public async Task<ActionResult<InfrastructureNode>> Get(Guid id,CancellationToken ct) => await repository.Get(id,ct) is { } node ? Ok(node) : NotFound();
-    [HttpPost, Authorize(Policy="Admin")] public async Task<ActionResult<Guid>> Create(InfrastructureNode node,CancellationToken ct) { try { using var json=System.Text.Json.JsonDocument.Parse(node.CustomPropertiesJson); } catch(System.Text.Json.JsonException) { return BadRequest("CustomPropertiesJson must be valid JSON."); } var id=await repository.Create(node,ct); return CreatedAtAction(nameof(Get),new {id},new {id}); }
-    [HttpPut("{id:guid}"), Authorize(Policy="Admin")] public async Task<IActionResult> Update(Guid id,InfrastructureNode node,CancellationToken ct) { if(id!=node.Id)return BadRequest(new {message="Route and payload IDs must match."});try{using var json=System.Text.Json.JsonDocument.Parse(node.CustomPropertiesJson);}catch(System.Text.Json.JsonException){return BadRequest(new {message="CustomPropertiesJson must be valid JSON."});}return await repository.Update(node,ct)?NoContent():NotFound(); }
+    [HttpPost, Authorize(Policy="Admin")] public async Task<ActionResult<Guid>> Create(InfrastructureNode node,CancellationToken ct) { var validation=await ValidateNode(node,null,ct);if(validation is not null)return BadRequest(new{message=validation}); var id=await repository.Create(node,ct); return CreatedAtAction(nameof(Get),new {id},new {id}); }
+    [HttpPut("{id:guid}"), Authorize(Policy="Admin")] public async Task<IActionResult> Update(Guid id,InfrastructureNode node,CancellationToken ct) { if(id!=node.Id)return BadRequest(new {message="Route and payload IDs must match."});var validation=await ValidateNode(node,id,ct);if(validation is not null)return BadRequest(new{message=validation});return await repository.Update(node,ct)?NoContent():NotFound(); }
     [HttpDelete("{id:guid}"), Authorize(Policy="Admin")] public async Task<IActionResult> Delete(Guid id,CancellationToken ct) { try{return await repository.Delete(id,ct)?NoContent():NotFound();}catch(InvalidOperationException ex){return Conflict(new {message=ex.Message});} }
     [HttpPut("{id:guid}/position"), Authorize(Policy="Admin")] public async Task<IActionResult> UpdatePosition(Guid id,PositionRequest request,CancellationToken ct) => await repository.UpdatePosition(id,request.X,request.Y,ct)?NoContent():NotFound();
+    private async Task<string?> ValidateNode(InfrastructureNode node,Guid? existingId,CancellationToken ct)
+    {
+        var type=await db.QuerySingleOrDefaultAsync<string>(new CommandDefinition("SELECT TypeKey FROM dbo.AssetTypes WHERE TypeKey=@key AND IsActive=1",new{key=node.NodeType},cancellationToken:ct));
+        if(type is null)return "Select an active asset type.";
+        try{using var json=System.Text.Json.JsonDocument.Parse(node.CustomPropertiesJson);if(json.RootElement.ValueKind!=System.Text.Json.JsonValueKind.Object)return "Custom properties must be a JSON object.";}catch(System.Text.Json.JsonException){return "Custom properties must be valid JSON.";}
+        if(node.ParentId.HasValue)
+        {
+            if(existingId==node.ParentId)return "An asset cannot be its own parent.";
+            var parent=await db.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM dbo.InfrastructureNodes WHERE Id=@parentId AND BranchId=@branchId",new{parentId=node.ParentId,branchId=node.BranchId},cancellationToken:ct));
+            if(parent==0)return "Parent asset must exist in the same branch.";
+            if(existingId.HasValue){var cycle=await db.ExecuteScalarAsync<int>(new CommandDefinition("WITH descendants AS (SELECT Id FROM dbo.InfrastructureNodes WHERE ParentId=@id UNION ALL SELECT n.Id FROM dbo.InfrastructureNodes n JOIN descendants d ON n.ParentId=d.Id) SELECT COUNT(1) FROM descendants WHERE Id=@parentId OPTION(MAXRECURSION 32767)",new{id=existingId.Value,parentId=node.ParentId},cancellationToken:ct));if(cycle>0)return "An asset cannot be moved under one of its descendants.";}
+        }
+        var definitions=(await db.QueryAsync<(string PropertyKey,string DataType,bool IsRequired)>(new CommandDefinition("SELECT p.PropertyKey,p.DataType,atp.IsRequired FROM dbo.AssetTypeProperties atp JOIN dbo.PropertyDefinitions p ON p.Id=atp.PropertyDefinitionId WHERE atp.AssetTypeId=(SELECT Id FROM dbo.AssetTypes WHERE TypeKey=@key) AND p.IsActive=1",new{key=node.NodeType},cancellationToken:ct))).AsList();
+        using var values=System.Text.Json.JsonDocument.Parse(node.CustomPropertiesJson);var supplied=values.RootElement.EnumerateObject().ToDictionary(p=>p.Name,p=>p.Value,StringComparer.OrdinalIgnoreCase);
+        foreach(var definition in definitions){if(!supplied.TryGetValue(definition.PropertyKey,out var value)){if(definition.IsRequired)return $"{definition.PropertyKey} is required for this asset type.";continue;}var valid=definition.DataType switch{"Text"=>value.ValueKind is System.Text.Json.JsonValueKind.String or System.Text.Json.JsonValueKind.Null,"Number"=>value.ValueKind==System.Text.Json.JsonValueKind.Number,"Boolean"=>value.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False,"Date"=>value.ValueKind==System.Text.Json.JsonValueKind.String&&DateTimeOffset.TryParse(value.GetString(),out _),"IP"=>value.ValueKind==System.Text.Json.JsonValueKind.String&&System.Net.IPAddress.TryParse(value.GetString(),out _),"Url"=>value.ValueKind==System.Text.Json.JsonValueKind.String&&Uri.TryCreate(value.GetString(),UriKind.Absolute,out _),_=>false};if(!valid)return $"{definition.PropertyKey} has an invalid value; expected {definition.DataType}.";}
+        return null;
+    }
 }
 public sealed record PositionRequest(decimal X,decimal Y);
 

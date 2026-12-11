@@ -12,6 +12,7 @@ An open-source workspace for IT infrastructure inventory and network topology, d
 - AES-256-GCM encryption service for application secrets and ClosedXML-based Excel export service.
 - API endpoints for node create/update/delete, persisted node positions, cable create/read/delete, rack allocation create/read/delete, dynamic-list and row CRUD, and Excel exports.
 - React + TypeScript client connected to the API for asset CRUD, draggable topology, persistent cable connections, rack allocation, dynamic-list and row management, and Excel exports.
+- Database-managed asset types and reusable property definitions, type-to-property assignments, and a parent/child asset tree.
 - Persistent English/Persian language and light/dark appearance controls.
 - Windows PowerShell setup and start scripts that keep local connection strings and cryptographic keys in .NET User Secrets outside the repository.
 
@@ -29,7 +30,7 @@ The API requires deployment-provided JWT and encryption secrets. No default admi
 
 ## Local setup (Windows PowerShell)
 
-1. Create an empty database and run [`database/001-initial.sql`](database/001-initial.sql).
+1. Create an empty database and run [`database/001-initial.sql`](database/001-initial.sql), [`database/002-register-existing-racks.sql`](database/002-register-existing-racks.sql), then [`database/003-dynamic-asset-types-and-properties.sql`](database/003-dynamic-asset-types-and-properties.sql). If your current database already has migrations 001 and 002, run only migration 003 once.
 2. From the repository root, run the one-time local setup script:
 
    ```powershell

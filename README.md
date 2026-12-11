@@ -24,6 +24,7 @@ This repository currently provides a usable local MVP: SQL schema, admin sign-in
 - API: [`src/NetInfraCanvas.Api`](src/NetInfraCanvas.Api)
 - Web client: [`web`](web)
 - SQL initialization: [`database/001-initial.sql`](database/001-initial.sql)
+- Database-managed asset types and properties: [`database/003-dynamic-asset-types-and-properties.sql`](database/003-dynamic-asset-types-and-properties.sql)
 - Example configuration: [`appsettings.example.json`](src/NetInfraCanvas.Api/appsettings.example.json)
 - License: [`LICENSE`](LICENSE)
 - Local Windows setup scripts: [`scripts`](scripts)
