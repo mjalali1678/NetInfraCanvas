@@ -11,8 +11,8 @@ if (Test-Path -LiteralPath $secretsFile) {
     foreach ($property in $existing.PSObject.Properties) { $secrets[$property.Name] = [string]$property.Value }
 }
 
-$server = Read-Host 'SQL Server address [172.16.20.2]'
-if ([string]::IsNullOrWhiteSpace($server)) { $server = '172.16.20.2' }
+$server = Read-Host 'SQL Server address [localhost]'
+if ([string]::IsNullOrWhiteSpace($server)) { $server = 'localhost' }
 $database = Read-Host 'Database name [NetInfraCanvas]'
 if ([string]::IsNullOrWhiteSpace($database)) { $database = 'NetInfraCanvas' }
 $sqlUser = Read-Host 'SQL username [sa]'

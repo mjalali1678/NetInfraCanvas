@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using System.Data;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Dapper;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -9,16 +11,111 @@ using NetInfraCanvas.Api.Services;
 namespace NetInfraCanvas.Api.Controllers;
 
 [ApiController, Route("api/nodes"), Authorize]
-public sealed class NodesController(IInfrastructureRepository repository,IDbConnection db) : ControllerBase
+public sealed class NodesController(IInfrastructureRepository repository,IDbConnection db,IAesEncryptionService encryption) : ControllerBase
 {
+    private sealed record DetailPropertyRow(Guid Id,string PropertyKey,string NameEn,string NameFa,string DataType,bool IsRequired,int SortOrder);
+    public sealed record AssetDetailPropertyDto(string PropertyKey,string NameEn,string NameFa,string DataType,bool IsRequired,object? Value,string? Description,bool HasValue,bool IsRedacted);
+    public sealed record AssetDetailsWrite(Dictionary<string,JsonElement> Values,Dictionary<string,string?> Descriptions,string[]? ClearPasswords=null);
     [HttpGet] public Task<IReadOnlyList<InfrastructureNode>> ByBranch([FromQuery] Guid branchId, CancellationToken ct) => repository.GetByBranch(branchId,ct);
     [HttpGet("{id:guid}")] public async Task<ActionResult<InfrastructureNode>> Get(Guid id,CancellationToken ct) => await repository.Get(id,ct) is { } node ? Ok(node) : NotFound();
+
+    [HttpGet("{id:guid}/details")]
+    public async Task<IActionResult> Details(Guid id,CancellationToken ct)
+    {
+        var node=await repository.Get(id,ct);if(node is null)return NotFound();
+        var definitions=await GetDetailProperties(node.NodeType,ct);
+        using var document=JsonDocument.Parse(node.CustomPropertiesJson);var root=document.RootElement;
+        var descriptions=root.TryGetProperty("_propertyDescriptions",out var descriptionElement)&&descriptionElement.ValueKind==JsonValueKind.Object?descriptionElement:(JsonElement?)null;
+        var mayReveal=User.HasClaim("can_view_passwords","true");
+        var properties=new List<AssetDetailPropertyDto>(definitions.Count);
+        foreach(var definition in definitions)
+        {
+            var found=root.TryGetProperty(definition.PropertyKey,out var stored)&&stored.ValueKind!=JsonValueKind.Null;
+            object? value=found?stored.Clone():null;var hasValue=found;var redacted=false;
+            if(definition.DataType=="Password")
+            {
+                var secret=found&&stored.ValueKind==JsonValueKind.String?stored.GetString():null;hasValue=!string.IsNullOrEmpty(secret);redacted=hasValue&&!mayReveal;
+                if(hasValue&&mayReveal)
+                {
+                    try{value=JsonSerializer.SerializeToElement(DecryptIfEncrypted(secret!));}
+                    catch(Exception ex) when(ex is System.Security.Cryptography.CryptographicException or FormatException){value=null;redacted=true;}
+                }
+                else value=null;
+            }
+            var note=descriptions.HasValue&&descriptions.Value.TryGetProperty(definition.PropertyKey,out var desc)&&desc.ValueKind==JsonValueKind.String?desc.GetString():null;
+            properties.Add(new(definition.PropertyKey,definition.NameEn,definition.NameFa,definition.DataType,definition.IsRequired,value,note,hasValue,redacted));
+        }
+        return Ok(new{id=node.Id,node.BranchId,node.NodeType,node.NameEn,node.NameFa,node.Model,node.Manufacturer,node.IpAddress,node.IconKey,properties});
+    }
+
+    [HttpPut("{id:guid}/details"),Authorize(Policy="Admin")]
+    public async Task<IActionResult> UpdateDetails(Guid id,AssetDetailsWrite request,CancellationToken ct)
+    {
+        var node=await repository.Get(id,ct);if(node is null)return NotFound();
+        if(request.Values is null||request.Descriptions is null)return BadRequest(new{message="Property values and descriptions are required."});
+        var definitions=await GetDetailProperties(node.NodeType,ct);var byKey=definitions.ToDictionary(x=>x.PropertyKey,StringComparer.OrdinalIgnoreCase);
+        if(request.Values.Keys.Any(key=>!byKey.ContainsKey(key))||request.Descriptions.Keys.Any(key=>!byKey.ContainsKey(key)))return BadRequest(new{message="Details can only be changed for active properties assigned to this asset type."});
+        JsonObject root;try{root=JsonNode.Parse(node.CustomPropertiesJson) as JsonObject??new JsonObject();}catch(JsonException){return Conflict(new{message="This asset has invalid custom-property data."});}
+        var notes=root["_propertyDescriptions"] as JsonObject??new JsonObject();
+        foreach(var entry in request.Values)
+        {
+            var property=byKey[entry.Key];var element=entry.Value;
+            if(property.DataType=="Password")
+            {
+                if(element.ValueKind!=JsonValueKind.String)return BadRequest(new{message=$"{property.PropertyKey} must be a password string."});
+                var clear=element.GetString();if(string.IsNullOrEmpty(clear))continue;
+                if(clear.StartsWith("v1.",StringComparison.Ordinal)){if(!IsValidEncryptedPassword(clear))return BadRequest(new{message=$"{property.PropertyKey} is not a valid encrypted password."});root[property.PropertyKey]=clear;}
+                else root[property.PropertyKey]=encryption.Encrypt(clear);
+                continue;
+            }
+            if(!ValidDetailValue(property.DataType,element))return BadRequest(new{message=$"{property.PropertyKey} has an invalid value; expected {property.DataType}."});
+            root[property.PropertyKey]=JsonNode.Parse(element.GetRawText());
+        }
+        foreach(var propertyKey in request.ClearPasswords??Array.Empty<string>())
+        {
+            if(!byKey.TryGetValue(propertyKey,out var definition)||definition.DataType!="Password")return BadRequest(new{message="Only assigned password properties can be cleared."});
+            root.Remove(definition.PropertyKey);
+        }
+        foreach(var property in definitions.Where(x=>x.IsRequired))
+        {
+            var value=root[property.PropertyKey];if(value is null||value.ToJsonString()=="\"\"")return BadRequest(new{message=$"{property.PropertyKey} is required."});
+        }
+        foreach(var entry in request.Descriptions)
+        {
+            if(entry.Value?.Length>1000)return BadRequest(new{message=$"The description for {entry.Key} may contain up to 1000 characters."});
+            if(string.IsNullOrWhiteSpace(entry.Value))notes.Remove(byKey[entry.Key].PropertyKey);else notes[byKey[entry.Key].PropertyKey]=entry.Value;
+        }
+        if(notes.Count==0)root.Remove("_propertyDescriptions");else root["_propertyDescriptions"]=notes.DeepClone();
+        var customPropertiesJson=root.ToJsonString();if(customPropertiesJson.Length>1_000_000)return BadRequest(new{message="Asset details exceed the supported size limit."});
+        await db.ExecuteAsync(new CommandDefinition("UPDATE dbo.InfrastructureNodes SET CustomPropertiesJson=@CustomPropertiesJson,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id",new{id,CustomPropertiesJson=customPropertiesJson},cancellationToken:ct));
+        return Ok(new{customPropertiesJson});
+    }
+
+    private async Task<List<DetailPropertyRow>> GetDetailProperties(string nodeType,CancellationToken ct)=>(await db.QueryAsync<DetailPropertyRow>(new CommandDefinition("SELECT p.Id,p.PropertyKey,p.NameEn,p.NameFa,p.DataType,atp.IsRequired,atp.SortOrder FROM dbo.AssetTypeProperties atp JOIN dbo.PropertyDefinitions p ON p.Id=atp.PropertyDefinitionId WHERE atp.AssetTypeId=(SELECT Id FROM dbo.AssetTypes WHERE TypeKey=@nodeType) AND p.IsActive=1 ORDER BY atp.SortOrder,p.NameEn",new{nodeType},cancellationToken:ct))).AsList();
+
+    private string DecryptIfEncrypted(string value)=>value.StartsWith("v1.",StringComparison.Ordinal)?encryption.Decrypt(value):value;
+    private bool IsValidEncryptedPassword(string? value){if(string.IsNullOrEmpty(value)||!value.StartsWith("v1.",StringComparison.Ordinal))return false;try{_ = encryption.Decrypt(value);return true;}catch(Exception ex) when(ex is System.Security.Cryptography.CryptographicException or FormatException){return false;}}
+    private static bool ValidDetailValue(string dataType,JsonElement value)
+    {
+        if(value.ValueKind==JsonValueKind.Null)return true;
+        return dataType switch
+        {
+            "Text"=>value.ValueKind==JsonValueKind.Null||value.ValueKind==JsonValueKind.String&&(value.GetString()?.Length??0)<=4000,
+            "Number"=>value.ValueKind==JsonValueKind.Number,
+            "Boolean"=>value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+            "Date"=>value.ValueKind==JsonValueKind.String&&DateTimeOffset.TryParse(value.GetString(),out _),
+            "IP"=>value.ValueKind==JsonValueKind.String&&System.Net.IPAddress.TryParse(value.GetString(),out _),
+            "Url"=>value.ValueKind==JsonValueKind.String&&Uri.TryCreate(value.GetString(),UriKind.Absolute,out _),
+            _=>false
+        };
+    }
     [HttpPost, Authorize(Policy="Admin")] public async Task<ActionResult<Guid>> Create(InfrastructureNode node,CancellationToken ct) { var validation=await ValidateNode(node,null,ct);if(validation is not null)return BadRequest(new{message=validation}); var id=await repository.Create(node,ct); return CreatedAtAction(nameof(Get),new {id},new {id}); }
     [HttpPut("{id:guid}"), Authorize(Policy="Admin")] public async Task<IActionResult> Update(Guid id,InfrastructureNode node,CancellationToken ct) { if(id!=node.Id)return BadRequest(new {message="Route and payload IDs must match."});var validation=await ValidateNode(node,id,ct);if(validation is not null)return BadRequest(new{message=validation});return await repository.Update(node,ct)?NoContent():NotFound(); }
     [HttpDelete("{id:guid}"), Authorize(Policy="Admin")] public async Task<IActionResult> Delete(Guid id,CancellationToken ct) { try{return await repository.Delete(id,ct)?NoContent():NotFound();}catch(InvalidOperationException ex){return Conflict(new {message=ex.Message});} }
     [HttpPut("{id:guid}/position"), Authorize(Policy="Admin")] public async Task<IActionResult> UpdatePosition(Guid id,PositionRequest request,CancellationToken ct) => await repository.UpdatePosition(id,request.X,request.Y,ct)?NoContent():NotFound();
     private async Task<string?> ValidateNode(InfrastructureNode node,Guid? existingId,CancellationToken ct)
     {
+        if(!IconKeys.Contains(node.IconKey,StringComparer.Ordinal))return "Select an icon from the supported icon list.";
         var type=await db.QuerySingleOrDefaultAsync<string>(new CommandDefinition("SELECT TypeKey FROM dbo.AssetTypes WHERE TypeKey=@key AND IsActive=1",new{key=node.NodeType},cancellationToken:ct));
         if(type is null)return "Select an active asset type.";
         try{using var json=System.Text.Json.JsonDocument.Parse(node.CustomPropertiesJson);if(json.RootElement.ValueKind!=System.Text.Json.JsonValueKind.Object)return "Custom properties must be a JSON object.";}catch(System.Text.Json.JsonException){return "Custom properties must be valid JSON.";}
@@ -31,9 +128,10 @@ public sealed class NodesController(IInfrastructureRepository repository,IDbConn
         }
         var definitions=(await db.QueryAsync<(string PropertyKey,string DataType,bool IsRequired)>(new CommandDefinition("SELECT p.PropertyKey,p.DataType,atp.IsRequired FROM dbo.AssetTypeProperties atp JOIN dbo.PropertyDefinitions p ON p.Id=atp.PropertyDefinitionId WHERE atp.AssetTypeId=(SELECT Id FROM dbo.AssetTypes WHERE TypeKey=@key) AND p.IsActive=1",new{key=node.NodeType},cancellationToken:ct))).AsList();
         using var values=System.Text.Json.JsonDocument.Parse(node.CustomPropertiesJson);var supplied=values.RootElement.EnumerateObject().ToDictionary(p=>p.Name,p=>p.Value,StringComparer.OrdinalIgnoreCase);
-        foreach(var definition in definitions){if(!supplied.TryGetValue(definition.PropertyKey,out var value)){if(definition.IsRequired)return $"{definition.PropertyKey} is required for this asset type.";continue;}var valid=definition.DataType switch{"Text"=>value.ValueKind is System.Text.Json.JsonValueKind.String or System.Text.Json.JsonValueKind.Null,"Number"=>value.ValueKind==System.Text.Json.JsonValueKind.Number,"Boolean"=>value.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False,"Date"=>value.ValueKind==System.Text.Json.JsonValueKind.String&&DateTimeOffset.TryParse(value.GetString(),out _),"IP"=>value.ValueKind==System.Text.Json.JsonValueKind.String&&System.Net.IPAddress.TryParse(value.GetString(),out _),"Url"=>value.ValueKind==System.Text.Json.JsonValueKind.String&&Uri.TryCreate(value.GetString(),UriKind.Absolute,out _),_=>false};if(!valid)return $"{definition.PropertyKey} has an invalid value; expected {definition.DataType}.";}
+        foreach(var definition in definitions){if(!supplied.TryGetValue(definition.PropertyKey,out var value)){if(definition.IsRequired&&definition.DataType!="Password")return $"{definition.PropertyKey} is required for this asset type.";continue;}var valid=definition.DataType switch{"Text"=>value.ValueKind is System.Text.Json.JsonValueKind.String or System.Text.Json.JsonValueKind.Null,"Number"=>value.ValueKind==System.Text.Json.JsonValueKind.Number,"Boolean"=>value.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False,"Date"=>value.ValueKind==System.Text.Json.JsonValueKind.String&&DateTimeOffset.TryParse(value.GetString(),out _),"IP"=>value.ValueKind==System.Text.Json.JsonValueKind.String&&System.Net.IPAddress.TryParse(value.GetString(),out _),"Url"=>value.ValueKind==System.Text.Json.JsonValueKind.String&&Uri.TryCreate(value.GetString(),UriKind.Absolute,out _),"Password"=>value.ValueKind==System.Text.Json.JsonValueKind.String&&IsValidEncryptedPassword(value.GetString()),_=>false};if(!valid)return $"{definition.PropertyKey} has an invalid value; expected {definition.DataType}.";}
         return null;
     }
+    private static readonly string[] IconKeys=["server","network","switch","router","shield","camera","database","building","door","rack","cloud","monitor","printer","phone","wifi","box","cpu","globe","antenna","cable","storage","thermometer","lightbulb","factory","map-pin","circle","square","triangle","hexagon","shape"];
 }
 public sealed record PositionRequest(decimal X,decimal Y);
 

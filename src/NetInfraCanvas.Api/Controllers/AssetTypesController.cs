@@ -16,7 +16,8 @@ public sealed record TypePropertyAssignment(Guid PropertyDefinitionId,bool IsReq
 [ApiController,Route("api/asset-types"),Authorize]
 public sealed class AssetTypesController(IDbConnection db):ControllerBase
 {
-    private static readonly string[] DataTypes=["Text","Number","Boolean","Date","IP","Url"];
+    private sealed record PropertyTypeRow(string PropertyKey,string DataType);
+    private static readonly string[] DataTypes=["Text","Number","Boolean","Date","IP","Url","Password"];
 
     [HttpGet]
     public async Task<IActionResult> Get([FromQuery]bool includeInactive=false,CancellationToken ct=default)
@@ -55,6 +56,16 @@ public sealed class AssetTypesController(IDbConnection db):ControllerBase
         return await db.ExecuteAsync(new CommandDefinition("UPDATE dbo.AssetTypes SET NameEn=@NameEn,NameFa=@NameFa,IsActive=@IsActive,SortOrder=@SortOrder WHERE Id=@id",new{id,request.NameEn,request.NameFa,request.IsActive,request.SortOrder},cancellationToken:ct))>0?NoContent():NotFound();
     }
 
+    [HttpDelete("{id:guid}"),Authorize(Policy="Admin")]
+    public async Task<IActionResult> DeleteType(Guid id,CancellationToken ct)
+    {
+        var type=await db.QuerySingleOrDefaultAsync<string>(new CommandDefinition("SELECT TypeKey FROM dbo.AssetTypes WHERE Id=@id",new{id},cancellationToken:ct));
+        if(type is null)return NotFound();
+        var used=await db.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM dbo.InfrastructureNodes WHERE NodeType=@type",new{type},cancellationToken:ct));
+        if(used>0)return Conflict(new{message="This asset type is assigned to existing assets. Deactivate it instead."});
+        await db.ExecuteAsync(new CommandDefinition("DELETE dbo.AssetTypeProperties WHERE AssetTypeId=@id; DELETE dbo.AssetTypes WHERE Id=@id",new{id},cancellationToken:ct));return NoContent();
+    }
+
     [HttpPost("properties"),Authorize(Policy="Admin")]
     public async Task<IActionResult> CreateProperty(PropertyDefinitionWrite request,CancellationToken ct)
     {
@@ -69,7 +80,18 @@ public sealed class AssetTypesController(IDbConnection db):ControllerBase
     public async Task<IActionResult> UpdateProperty(Guid id,PropertyDefinitionWrite request,CancellationToken ct)
     {
         if(!ValidName(request.NameEn,100)||!ValidName(request.NameFa,100)||!DataTypes.Contains(request.DataType,StringComparer.Ordinal))return BadRequest(new{message="Localized names or data type are invalid."});
+        var current=await db.QuerySingleOrDefaultAsync<PropertyTypeRow>(new CommandDefinition("SELECT PropertyKey,DataType FROM dbo.PropertyDefinitions WHERE Id=@id",new{id},cancellationToken:ct));
+        if(current is null)return NotFound();
+        if(current.DataType!=request.DataType&&(current.DataType=="Password"||request.DataType=="Password")&&await db.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM dbo.InfrastructureNodes WHERE JSON_VALUE(CustomPropertiesJson,CONCAT('$.',@propertyKey)) IS NOT NULL",new{propertyKey=current.PropertyKey},cancellationToken:ct))>0)return Conflict(new{message="This property has saved values. Clear them from the affected assets before changing to or from the encrypted Password type."});
         return await db.ExecuteAsync(new CommandDefinition("UPDATE dbo.PropertyDefinitions SET NameEn=@NameEn,NameFa=@NameFa,DataType=@DataType,IsActive=@IsActive WHERE Id=@id",new{id,request.NameEn,request.NameFa,request.DataType,request.IsActive},cancellationToken:ct))>0?NoContent():NotFound();
+    }
+
+    [HttpDelete("properties/{id:guid}"),Authorize(Policy="Admin")]
+    public async Task<IActionResult> DeleteProperty(Guid id,CancellationToken ct)
+    {
+        var used=await db.ExecuteScalarAsync<int>(new CommandDefinition("SELECT (SELECT COUNT(1) FROM dbo.AssetTypeProperties WHERE PropertyDefinitionId=@id)+(SELECT COUNT(1) FROM dbo.InfrastructureNodes WHERE JSON_VALUE(CustomPropertiesJson,CONCAT('$.',@propertyKey)) IS NOT NULL) FROM dbo.PropertyDefinitions WHERE Id=@id",new{id,propertyKey=await db.QuerySingleOrDefaultAsync<string>(new CommandDefinition("SELECT PropertyKey FROM dbo.PropertyDefinitions WHERE Id=@id",new{id},cancellationToken:ct))??""},cancellationToken:ct));
+        if(used>0)return Conflict(new{message="This property is assigned to asset types. Remove those assignments first."});
+        return await db.ExecuteAsync(new CommandDefinition("DELETE dbo.PropertyDefinitions WHERE Id=@id",new{id},cancellationToken:ct))>0?NoContent():NotFound();
     }
 
     [HttpPut("{id:guid}/properties"),Authorize(Policy="Admin")]

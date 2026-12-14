@@ -20,7 +20,7 @@ builder.Services.AddSingleton<IExcelExportService, ExcelExportService>();
 builder.Services.AddScoped<IInfrastructureRepository, InfrastructureRepository>();
 builder.Services.AddScoped<IDynamicListRepository, DynamicListRepository>();
 var app = builder.Build();
-app.UseExceptionHandler(); app.UseHttpsRedirection(); app.UseCors(); app.UseAuthentication(); app.UseAuthorization();
+app.UseExceptionHandler(); app.UseHttpsRedirection(); app.UseCors(); app.UseStaticFiles(); app.UseAuthentication(); app.UseAuthorization();
 app.MapGet("/health", () => Results.Ok(new { status = "Healthy" })).AllowAnonymous();
 app.MapControllers();
 app.Run();
